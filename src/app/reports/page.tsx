@@ -62,6 +62,7 @@ interface TenantBalanceReport {
   outstanding: number
   overdue: number
   invoice_count: number
+  invoice_numbers: string[]
 }
 
 interface DepositReport {
@@ -90,6 +91,7 @@ interface InvoiceAnalytics {
 
 type InvoiceWithTenant = {
   id: string
+  invoice_number: string | null
   tenant_id: string
   subtotal: number | null
   amount_paid: number | null
@@ -179,7 +181,7 @@ export default function ReportsPage() {
 
     const { data: allInvoicesData } = await supabase
       .from('rent_invoices')
-      .select('id, tenant_id, subtotal, amount_paid, balance, due_date, status, billing_month, billing_year, tenants(full_name, business_name)')
+      .select('id, invoice_number, tenant_id, subtotal, amount_paid, balance, due_date, status, billing_month, billing_year, tenants(full_name, business_name)')
       .eq('user_id', user.id)
 
     const allInvoices = (allInvoicesData || []) as InvoiceWithTenant[]
@@ -278,9 +280,11 @@ export default function ReportsPage() {
         outstanding: 0,
         overdue: 0,
         invoice_count: 0,
+        invoice_numbers: [],
       }
       current.outstanding += invoice.balance || 0
       current.invoice_count += 1
+      if (invoice.invoice_number) current.invoice_numbers.push(invoice.invoice_number)
       if (invoice.status === 'overdue') {
         current.overdue += invoice.balance || 0
       }
@@ -439,6 +443,15 @@ export default function ReportsPage() {
     rows.forEach(([label, value]) => { doc.setFont('helvetica', 'normal'); doc.text(label, 14, y); doc.setFont('helvetica', 'bold'); doc.text(value, 120, y); y += 9 })
     y += 8; doc.setFontSize(13); doc.text('Property performance', 14, y); y += 9; doc.setFontSize(9)
     propertyReports.slice(0, 12).forEach((property) => { doc.setFont('helvetica', 'bold'); doc.text(property.property_name, 14, y); doc.setFont('helvetica', 'normal'); doc.text(`${property.occupied_units}/${property.total_units} occupied`, 75, y); doc.text(`Collected ${formatCurrency(property.total_collected)}`, 120, y); y += 7 })
+    y += 7; doc.setFontSize(13); doc.text('Top outstanding accounts', 14, y); y += 9; doc.setFontSize(9)
+    invoiceAnalytics.topOutstandingTenants.forEach((tenant) => {
+      if (y > 275) { doc.addPage(); y = 18 }
+      doc.setFont('helvetica', 'bold'); doc.text(tenant.tenant_name, 14, y)
+      doc.setFont('helvetica', 'normal'); doc.text(formatCurrency(tenant.outstanding), 196, y, { align: 'right' }); y += 5
+      const references = tenant.invoice_numbers.length ? tenant.invoice_numbers.join(', ') : 'Invoice numbers unavailable'
+      const referenceLines = doc.splitTextToSize(`Invoices: ${references}`, 178)
+      doc.setFontSize(8); doc.text(referenceLines, 14, y); y += referenceLines.length * 4 + 3; doc.setFontSize(9)
+    })
     doc.save(`kodiflow-owner-report-${selectedYear}-${String(selectedMonth).padStart(2, '0')}.pdf`)
   }
 
@@ -781,6 +794,7 @@ export default function ReportsPage() {
                   <div>
                     <span className="text-gray-700">{tenant.tenant_name}</span>
                     <p className="text-xs text-gray-500">{tenant.invoice_count} open invoice(s), overdue {formatCurrency(tenant.overdue)}</p>
+                    <p className="mt-1 text-xs text-slate-600">Invoices: {tenant.invoice_numbers.length ? tenant.invoice_numbers.join(', ') : 'Number unavailable'}</p>
                   </div>
                   <span className="font-semibold text-danger-600">{formatCurrency(tenant.outstanding)}</span>
                 </div>

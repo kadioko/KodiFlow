@@ -142,7 +142,7 @@ export async function createInvoiceListPdf(invoices: InvoiceListPdfItem[], statu
       pdf.setFont('helvetica', 'bold')
       pdf.setFontSize(9)
       pdf.setTextColor(15, 23, 42)
-      pdf.text(invoice.invoice_number, margin, y)
+      pdf.text(`Invoice: ${invoice.invoice_number || 'Number unavailable'}`, margin, y)
       pdf.setFont('helvetica', 'bold')
       pdf.setFontSize(8)
       pdf.setTextColor(invoice.status === 'overdue' ? 185 : 161, invoice.status === 'overdue' ? 28 : 98, invoice.status === 'overdue' ? 28 : 7)

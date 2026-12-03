@@ -48,9 +48,11 @@ describe('invoice list PDF totals', () => {
 
   it('creates a valid multi-page shareable PDF with a dated filename', async () => {
     const result = await createInvoiceListPdf(Array.from({ length: 30 }, (_, index) => invoice(index + 1)), 'Overdue')
+    const output = result.pdf.output()
     const bytes = new Uint8Array(result.pdf.output('arraybuffer') as ArrayBuffer)
 
     expect(new TextDecoder().decode(bytes.slice(0, 5))).toBe('%PDF-')
+    expect(output).toContain('Invoice: INV-1')
     expect(result.pdf.getNumberOfPages()).toBeGreaterThan(1)
     expect(result.pdfFile.type).toBe('application/pdf')
     expect(result.fileName).toMatch(/^kodiflow-overdue-invoices-\d{4}-\d{2}-\d{2}\.pdf$/)
