@@ -49,13 +49,35 @@ test.describe('financial workflows', () => {
     await expect(page.getByRole('heading', { name: /confirm tenant move-out/i })).toHaveCount(0)
   })
 
-  test('invoice void and payment reversal pages require an explicit reason', async ({ page }) => {
+  test('invoice void and payment reversal collect reasons in responsive dialogs', async ({ page }) => {
     test.skip(!process.env.E2E_INVOICE_ID || !process.env.E2E_PAYMENT_ID, 'Set isolated E2E invoice and payment fixtures.')
     await signIn(page)
+
+    let nativeDialogOpened = false
+    page.on('dialog', async (dialog) => {
+      nativeDialogOpened = true
+      await dialog.dismiss()
+    })
+
     await page.goto(`/invoices/${process.env.E2E_INVOICE_ID}`)
-    await expect(page.getByRole('button', { name: /void/i })).toBeVisible()
-    await page.goto(`/payments/${process.env.E2E_PAYMENT_ID}`)
-    await expect(page.getByRole('button', { name: /reverse/i })).toBeVisible()
+    await page.getByRole('button', { name: /void invoice/i }).click()
+    const voidDialog = page.getByRole('dialog', { name: /void invoice/i })
+    await expect(voidDialog).toBeVisible()
+    await voidDialog.getByLabel(/reason for void/i).fill('E2E cancellation check')
+    await expect(voidDialog.getByRole('button', { name: /void invoice/i })).toBeEnabled()
+    await voidDialog.getByRole('button', { name: /cancel/i }).click()
+    await expect(voidDialog).toHaveCount(0)
+
+    await page.goto(`/payments/${process.env.E2E_PAYMENT_ID}/edit`)
+    await page.getByRole('button', { name: /reverse payment/i }).click()
+    const reversalDialog = page.getByRole('dialog', { name: /reverse payment/i })
+    await expect(reversalDialog).toBeVisible()
+    await reversalDialog.getByLabel(/reason for reversal/i).fill('E2E cancellation check')
+    await expect(reversalDialog.getByRole('button', { name: /reverse payment/i })).toBeEnabled()
+    await reversalDialog.getByRole('button', { name: /cancel/i }).click()
+    await expect(reversalDialog).toHaveCount(0)
+
+    expect(nativeDialogOpened).toBe(false)
   })
 })
 

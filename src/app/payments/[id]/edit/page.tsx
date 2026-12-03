@@ -6,6 +6,7 @@ import Link from 'next/link'
 import { ArrowLeft, Save, Trash2, Loader2 } from 'lucide-react'
 import { DateInput } from '@/components/ui/DateInput'
 import { MobileFormSubmitBar } from '@/components/ui/MobileFormSubmitBar'
+import { ReasonDialog } from '@/components/ui/ReasonDialog'
 import { createClient } from '@/lib/supabase/client'
 import { PAYMENT_METHODS } from '@/utils/constants'
 import { formatCurrency, parseCurrencyInput } from '@/utils/currency'
@@ -27,7 +28,7 @@ export default function EditPaymentPage() {
   const paymentId = getRouteParam(params.id)
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
-  const [deleting, setDeleting] = useState(false)
+  const [showReverseDialog, setShowReverseDialog] = useState(false)
   const [error, setError] = useState('')
   const [invoiceNumber, setInvoiceNumber] = useState('')
   const [invoiceSubtotal, setInvoiceSubtotal] = useState(0)
@@ -145,21 +146,14 @@ export default function EditPaymentPage() {
     router.refresh()
   }
 
-  const deletePayment = async () => {
-    const reason = prompt('Reverse this payment without deleting its history. Enter the reversal reason:')
-    if (!reason?.trim()) return
-
-    setDeleting(true)
+  const reversePayment = async (reason: string) => {
     setError('')
     const supabase = createClient()
-    const { error: deleteError } = await supabase.rpc('reverse_payment', { p_payment_id: paymentId, p_reason: reason.trim() })
+    const { error: reversalError } = await supabase.rpc('reverse_payment', { p_payment_id: paymentId, p_reason: reason })
 
-    if (deleteError) {
-      setError(deleteError.message)
-      setDeleting(false)
-      return
-    }
+    if (reversalError) throw new Error(reversalError.message)
 
+    setShowReverseDialog(false)
     router.push('/payments')
     router.refresh()
   }
@@ -232,13 +226,13 @@ export default function EditPaymentPage() {
         </div>
 
         <div className="flex flex-col-reverse gap-3 pt-2 sm:flex-row sm:justify-between">
-          <button type="button" onClick={deletePayment} disabled={deleting || saving} className="btn-danger min-h-11">
+          <button type="button" onClick={() => setShowReverseDialog(true)} disabled={saving} className="btn-danger min-h-11">
             <Trash2 className="mr-2 h-5 w-5" />
-            {deleting ? 'Reversing...' : 'Reverse Payment'}
+            Reverse Payment
           </button>
           <div className="hidden justify-end gap-3 lg:flex">
             <Link href={`/payments/${paymentId}`} className="btn-secondary">Cancel</Link>
-            <button type="submit" disabled={saving || deleting} className="btn-primary">
+            <button type="submit" disabled={saving} className="btn-primary">
               <Save className="mr-2 h-5 w-5" />
               {saving ? 'Saving...' : 'Save Payment'}
             </button>
@@ -249,11 +243,23 @@ export default function EditPaymentPage() {
         formId="edit-payment-form"
         label="Save payment"
         pendingLabel="Saving payment..."
-        disabled={saving || deleting}
+        disabled={saving}
         pending={saving}
         error={error}
         amountLabel={formData.amount > 0 ? formatCurrency(formData.amount) : undefined}
       />
+
+      {showReverseDialog && (
+        <ReasonDialog
+          title="Reverse payment?"
+          description="This creates an auditable reversal entry and keeps the original payment history. Enter a reason to continue."
+          reasonLabel="Reason for reversal"
+          confirmLabel="Reverse Payment"
+          pendingLabel="Reversing..."
+          onCancel={() => setShowReverseDialog(false)}
+          onConfirm={reversePayment}
+        />
+      )}
     </div>
   )
 }

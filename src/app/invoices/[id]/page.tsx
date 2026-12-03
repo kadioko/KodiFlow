@@ -23,6 +23,7 @@ import {
 import { formatCurrency, formatDate, getMonthName } from '@/utils/currency'
 import { createInvoicePdf as buildInvoicePdf, type InvoicePdfSettings } from '@/utils/invoice-pdf'
 import { ActivityTimeline } from '@/components/activity/ActivityTimeline'
+import { ReasonDialog } from '@/components/ui/ReasonDialog'
 
 interface InvoiceItem {
   id: string
@@ -73,7 +74,7 @@ export default function InvoiceDetailPage() {
   const invoiceId = getRouteParam(params.id)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
-  const [deleting, setDeleting] = useState(false)
+  const [showVoidDialog, setShowVoidDialog] = useState(false)
   const [sharingPdf, setSharingPdf] = useState(false)
   const [downloadingPdf, setDownloadingPdf] = useState(false)
   const [itemFilter, setItemFilter] = useState<ItemFilter>('all')
@@ -223,21 +224,14 @@ export default function InvoiceDetailPage() {
     }
   }
 
-  const deleteInvoice = async () => {
-    const reason = prompt('Void this invoice without deleting its history. Enter the reason for the void:')
-    if (!reason?.trim()) return
-
-    setDeleting(true)
+  const voidInvoice = async (reason: string) => {
     setError('')
     const supabase = createClient()
-    const { error: deleteError } = await supabase.rpc('void_invoice', { p_invoice_id: invoiceId, p_reason: reason.trim() })
+    const { error: voidError } = await supabase.rpc('void_invoice', { p_invoice_id: invoiceId, p_reason: reason })
 
-    if (deleteError) {
-      setError(deleteError.message)
-      setDeleting(false)
-      return
-    }
+    if (voidError) throw new Error(voidError.message)
 
+    setShowVoidDialog(false)
     router.push('/invoices')
     router.refresh()
   }
@@ -322,9 +316,9 @@ export default function InvoiceDetailPage() {
             {downloadingPdf ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : <Download className="h-4 w-4 mr-2" />}
             {downloadingPdf ? 'Downloading...' : 'Download PDF'}
           </button>
-          <button onClick={deleteInvoice} disabled={deleting} className="btn-danger">
+          <button type="button" onClick={() => setShowVoidDialog(true)} className="btn-danger">
             <Trash2 className="h-4 w-4 mr-2" />
-            {deleting ? 'Voiding...' : 'Void Invoice'}
+            Void Invoice
           </button>
           <Link 
             href={`/payments/new?invoice=${invoiceId}`}
@@ -522,6 +516,18 @@ export default function InvoiceDetailPage() {
       </div>
 
       <ActivityTimeline entityType="rent_invoices" entityId={invoice.id} />
+
+      {showVoidDialog && (
+        <ReasonDialog
+          title="Void invoice?"
+          description="This cancels the invoice while keeping its history. Enter a reason to continue."
+          reasonLabel="Reason for void"
+          confirmLabel="Void Invoice"
+          pendingLabel="Voiding..."
+          onCancel={() => setShowVoidDialog(false)}
+          onConfirm={voidInvoice}
+        />
+      )}
     </div>
   )
 }

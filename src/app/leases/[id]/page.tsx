@@ -26,6 +26,7 @@ import {
 import { LEASE_TYPES, BILLING_FREQUENCIES, getLabelByValue } from '@/utils/constants'
 import { formatCurrency, formatDate } from '@/utils/currency'
 import { calculateChargeAmountForPeriod, getRenewalTerm } from '@/utils/billing'
+import { calculateLeaseCurrentBalance } from '@/utils/lease-balance'
 
 type LeaseBillingFrequency = 'monthly' | 'quarterly' | 'semi_annually' | 'annually'
 
@@ -88,6 +89,12 @@ type RecurringCharge = {
   frequency: string
 }
 
+type OneTimeCharge = {
+  id: string
+  charge_name: string
+  amount: number
+}
+
 function getRouteParam(value: string | string[] | undefined) {
   return Array.isArray(value) ? value[0] : value
 }
@@ -109,6 +116,7 @@ export default function LeaseDetailPage() {
   const [outstandingBalance, setOutstandingBalance] = useState(0)
   const [invoiceBreakdown, setInvoiceBreakdown] = useState<LeaseInvoiceBreakdown[]>([])
   const [recurringCharges, setRecurringCharges] = useState<RecurringCharge[]>([])
+  const [pendingOneTimeCharges, setPendingOneTimeCharges] = useState<OneTimeCharge[]>([])
   const [renewData, setRenewData] = useState({
     new_end_date: '',
     new_rent: 0,
@@ -215,19 +223,25 @@ export default function LeaseDetailPage() {
       .neq('status', 'cancelled')
       .order('billing_period_start', { ascending: false })
 
-    const oldBalance = ((invoiceBalances || []) as LeaseInvoiceBalance[]).reduce((sum, invoice) => sum + (invoice.balance || 0), 0)
-    setOutstandingBalance(oldBalance)
-    setInvoiceBreakdown((invoiceBalances || []) as LeaseInvoiceBreakdown[])
-
     const { data: chargeData } = await supabase
       .from('charges')
       .select('id, charge_name, charge_type, amount, frequency')
       .eq('lease_id', leaseId)
       .eq('user_id', user.id)
       .eq('is_active', true)
-      .neq('frequency', 'one_time')
 
-    const typedCharges = (chargeData || []) as RecurringCharge[]
+    const activeCharges = chargeData || []
+    const pendingCharges = activeCharges
+      .filter((charge) => charge.frequency === 'one_time')
+      .map((charge) => ({ id: charge.id, charge_name: charge.charge_name, amount: Number(charge.amount) || 0 }))
+    setPendingOneTimeCharges(pendingCharges)
+    setOutstandingBalance(calculateLeaseCurrentBalance(
+      (invoiceBalances || []) as LeaseInvoiceBalance[],
+      pendingCharges,
+    ))
+    setInvoiceBreakdown((invoiceBalances || []) as LeaseInvoiceBreakdown[])
+
+    const typedCharges = activeCharges.filter((charge) => charge.frequency !== 'one_time') as RecurringCharge[]
     setRecurringCharges(typedCharges)
 
     const existingServiceCharge = typedCharges.find(c => c.charge_type === 'service_charge')
@@ -550,6 +564,7 @@ export default function LeaseDetailPage() {
       ? 'border-success-200 bg-success-50 text-success-800'
       : 'border-slate-200 bg-slate-50 text-slate-700'
   const openInvoiceBreakdown = invoiceBreakdown.filter((invoice) => (invoice.balance || 0) !== 0 || invoice.status === 'transferred')
+  const pendingOneTimeTotal = pendingOneTimeCharges.reduce((total, charge) => total + charge.amount, 0)
   const totalInvoiced = invoiceBreakdown
     .filter((invoice) => !['cancelled', 'transferred'].includes(invoice.status))
     .reduce((sum, invoice) => sum + (invoice.subtotal || 0), 0)
@@ -816,7 +831,9 @@ export default function LeaseDetailPage() {
               </div>
             </div>
             <p className="text-sm text-gray-500">
-              {outstandingBalance > 0 ? 'Tenant owes on this lease' : outstandingBalance < 0 ? 'Tenant has credit on this lease' : 'All invoices settled'}
+              {pendingOneTimeTotal !== 0
+                ? 'Includes an opening balance or credit not yet on an invoice'
+                : outstandingBalance > 0 ? 'Tenant owes on this lease' : outstandingBalance < 0 ? 'Tenant has credit on this lease' : 'All invoices settled'}
             </p>
           </div>
         </div>
@@ -888,7 +905,7 @@ export default function LeaseDetailPage() {
           <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
             <div>
               <h3 className="text-lg font-semibold">Remaining Balances</h3>
-              <p className="text-sm text-gray-500">Invoice balances still attached to this lease</p>
+              <p className="text-sm text-gray-500">Invoice balances and active one-time charges still attached to this lease</p>
             </div>
             <div className="grid grid-cols-3 gap-3 text-right text-sm">
               <div>
@@ -909,7 +926,7 @@ export default function LeaseDetailPage() {
           </div>
         </div>
         <div className="card-body">
-          {openInvoiceBreakdown.length > 0 ? (
+          {openInvoiceBreakdown.length > 0 || pendingOneTimeCharges.length > 0 ? (
             <div className="table-container">
               <table className="table">
                 <thead className="table-header">
@@ -951,6 +968,16 @@ export default function LeaseDetailPage() {
                       </tr>
                     )
                   })}
+                  {pendingOneTimeCharges.map((charge) => (
+                    <tr key={`pending-${charge.id}`} className="bg-amber-50/70">
+                      <td className="table-cell font-medium text-amber-900">{charge.charge_name}<p className="text-xs font-normal text-amber-800">Not invoiced yet</p></td>
+                      <td className="table-cell text-slate-600">Will appear on next invoice</td>
+                      <td className="table-cell">{formatCurrency(charge.amount)}</td>
+                      <td className="table-cell text-success-700">{formatCurrency(0)}</td>
+                      <td className={`table-cell font-semibold ${charge.amount > 0 ? 'text-danger-700' : 'text-success-700'}`}>{formatCurrency(Math.abs(charge.amount))}</td>
+                      <td className="table-cell"><span className="badge bg-amber-100 text-amber-800">Unbilled</span></td>
+                    </tr>
+                  ))}
                 </tbody>
               </table>
             </div>

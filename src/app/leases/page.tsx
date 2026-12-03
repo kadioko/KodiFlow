@@ -4,6 +4,7 @@ import Link from 'next/link'
 import { Plus, FileText, User, AlertCircle } from 'lucide-react'
 import { getLabelByValue, getColorByValue, LEASE_TYPES, LEASE_STATUSES } from '@/utils/constants'
 import { formatCurrency, formatDate } from '@/utils/currency'
+import { calculateLeaseCurrentBalance } from '@/utils/lease-balance'
 
 type LeaseStatusFilter = 'all' | 'active' | 'expired' | 'pending' | 'renewed' | 'terminated'
 type LeaseSort = 'status' | 'end_asc' | 'newest' | 'balance_desc' | 'rent_desc'
@@ -79,10 +80,26 @@ async function getLeases() {
       .neq('status', 'cancelled')
     : { data: [] }
 
-  const balanceByLease = ((invoiceBalances || []) as Pick<Row<'rent_invoices'>, 'lease_id' | 'balance' | 'status'>[]).reduce<Record<string, number>>((acc, invoice) => {
-    acc[invoice.lease_id] = (acc[invoice.lease_id] || 0) + (invoice.balance || 0)
-    return acc
-  }, {})
+  const { data: pendingCharges } = leaseIds.length > 0
+    ? await supabase
+      .from('charges')
+      .select('lease_id, amount')
+      .eq('user_id', user.id)
+      .in('lease_id', leaseIds)
+      .eq('frequency', 'one_time')
+      .eq('is_active', true)
+    : { data: [] }
+
+  const invoicesByLease = ((invoiceBalances || []) as Pick<Row<'rent_invoices'>, 'lease_id' | 'balance' | 'status'>[])
+    .reduce<Record<string, Pick<Row<'rent_invoices'>, 'balance' | 'status'>[]>>((acc, invoice) => {
+      (acc[invoice.lease_id] ||= []).push(invoice)
+      return acc
+    }, {})
+  const chargesByLease = ((pendingCharges || []) as Pick<Row<'charges'>, 'lease_id' | 'amount'>[])
+    .reduce<Record<string, Pick<Row<'charges'>, 'amount'>[]>>((acc, charge) => {
+      (acc[charge.lease_id] ||= []).push(charge)
+      return acc
+    }, {})
 
   const today = new Date()
   const warningDate = new Date()
@@ -97,7 +114,7 @@ async function getLeases() {
       tenant_name: tenantName(lease.tenants),
       unit_name: firstRelation(lease.units)?.unit_name || 'Unit',
       property_name: firstRelation(lease.properties)?.name || 'Property',
-      current_balance: balanceByLease[lease.id] || 0,
+      current_balance: calculateLeaseCurrentBalance(invoicesByLease[lease.id] || [], chargesByLease[lease.id] || []),
       days_until_expiry: daysUntilExpiry,
       is_expiring_soon: daysUntilExpiry > 0 && daysUntilExpiry <= 90 && lease.status === 'active',
     }
