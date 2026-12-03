@@ -7,13 +7,15 @@ import { WhatsAppReminderButton } from '@/components/notifications/WhatsAppRemin
 import { BulkInvoicePdfActions } from '@/components/invoices/BulkInvoicePdfActions'
 import { calculateInvoiceMetrics, getEffectiveInvoiceStatus } from '@/utils/invoice-metrics'
 
-type InvoiceStatusFilter = 'all' | 'unpaid' | 'overdue' | 'partially_paid' | 'paid' | 'transferred'
+type InvoiceStatusFilter = 'all' | 'outstanding' | 'unpaid' | 'overdue' | 'partially_paid' | 'paid' | 'transferred'
 type InvoiceSort = 'status' | 'balance_desc' | 'amount_desc' | 'paid_desc' | 'due_asc' | 'newest'
 
 type InvoiceListItem = {
   id: string
+  tenant_id: string
   invoice_number: string
   tenant_name: string
+  tenant_phone: string | null
   unit_name: string
   property_name: string
   billing_period_start: string
@@ -21,6 +23,9 @@ type InvoiceListItem = {
   billing_month: number
   billing_year: number
   subtotal: number
+  rent_amount: number
+  service_charge_amount: number
+  other_charges_amount: number
   amount_paid: number
   balance: number
   due_date: string
@@ -28,7 +33,7 @@ type InvoiceListItem = {
 }
 
 type InvoiceRow = Omit<InvoiceListItem, 'tenant_name' | 'unit_name' | 'property_name'> & {
-  tenants: { full_name: string | null; business_name: string | null } | { full_name: string | null; business_name: string | null }[] | null
+  tenants: { full_name: string | null; business_name: string | null; phone: string | null } | { full_name: string | null; business_name: string | null; phone: string | null }[] | null
   units: { unit_name: string | null } | { unit_name: string | null }[] | null
   properties: { name: string | null } | { name: string | null }[] | null
 }
@@ -76,7 +81,7 @@ function getQueryValue(value: string | string[] | undefined, fallback: string) {
 
 function getStatusFilter(value: string | string[] | undefined): InvoiceStatusFilter {
   const status = getQueryValue(value, 'all')
-  return ['all', 'unpaid', 'overdue', 'partially_paid', 'paid', 'transferred'].includes(status) ? status as InvoiceStatusFilter : 'all'
+  return ['all', 'outstanding', 'unpaid', 'overdue', 'partially_paid', 'paid', 'transferred'].includes(status) ? status as InvoiceStatusFilter : 'all'
 }
 
 function getSort(value: string | string[] | undefined): InvoiceSort {
@@ -142,7 +147,7 @@ async function getInvoices(): Promise<InvoiceListItem[]> {
       .from('rent_invoices')
       .select(`
         *,
-        tenants(full_name, business_name),
+        tenants(full_name, business_name, phone),
         units(unit_name),
         properties(name)
       `)
@@ -164,6 +169,29 @@ async function getInvoices(): Promise<InvoiceListItem[]> {
     if (rows.length < pageSize) break
   }
 
+  const itemTotals = new Map<string, { rent: number; serviceCharge: number; other: number }>()
+  for (let offset = 0; offset < invoices.length; offset += 500) {
+    const invoiceIds = invoices.slice(offset, offset + 500).map((invoice) => invoice.id)
+    const { data: items, error } = await supabase
+      .from('invoice_items')
+      .select('invoice_id, item_type, amount')
+      .eq('user_id', user.id)
+      .in('invoice_id', invoiceIds)
+
+    if (error) {
+      console.error('Error fetching invoice line items:', error)
+      throw new Error('Could not load invoice charge breakdowns. Please refresh and try again.')
+    }
+
+    for (const item of items || []) {
+      const totals = itemTotals.get(item.invoice_id) || { rent: 0, serviceCharge: 0, other: 0 }
+      if (item.item_type === 'rent') totals.rent += Number(item.amount) || 0
+      else if (item.item_type === 'service_charge') totals.serviceCharge += Number(item.amount) || 0
+      else totals.other += Number(item.amount) || 0
+      itemTotals.set(item.invoice_id, totals)
+    }
+  }
+
   return invoices.map((invoice) => {
     const tenant = firstRelation(invoice.tenants)
     const unit = firstRelation(invoice.units)
@@ -171,8 +199,10 @@ async function getInvoices(): Promise<InvoiceListItem[]> {
 
     return {
       id: invoice.id,
+      tenant_id: invoice.tenant_id,
       invoice_number: invoice.invoice_number,
       tenant_name: tenant?.full_name || tenant?.business_name || 'Unknown tenant',
+      tenant_phone: tenant?.phone || null,
       unit_name: unit?.unit_name || 'Unknown unit',
       property_name: property?.name || 'Unknown property',
       billing_period_start: invoice.billing_period_start,
@@ -180,6 +210,9 @@ async function getInvoices(): Promise<InvoiceListItem[]> {
       billing_month: invoice.billing_month,
       billing_year: invoice.billing_year,
       subtotal: invoice.subtotal || 0,
+      rent_amount: itemTotals.get(invoice.id)?.rent || 0,
+      service_charge_amount: itemTotals.get(invoice.id)?.serviceCharge || 0,
+      other_charges_amount: itemTotals.get(invoice.id)?.other || 0,
       amount_paid: invoice.amount_paid || 0,
       balance: invoice.balance || 0,
       due_date: invoice.due_date,
@@ -199,17 +232,21 @@ export default async function InvoicesPage({
   const allInvoices = await getInvoices()
   const filteredInvoices = statusFilter === 'all'
     ? allInvoices
-    : allInvoices.filter((invoice) => invoice.status === statusFilter)
+    : statusFilter === 'outstanding'
+      ? allInvoices.filter((invoice) => invoice.balance > 0 && !['cancelled', 'transferred'].includes(invoice.status))
+      : allInvoices.filter((invoice) => invoice.status === statusFilter)
   const invoices = sortInvoices(filteredInvoices, sort)
 
   const invoiceMetrics = calculateInvoiceMetrics(allInvoices)
   const overdueCount = allInvoices.filter((inv) => inv.status === 'overdue').length
+  const outstandingCount = allInvoices.filter((inv) => inv.balance > 0 && !['cancelled', 'transferred'].includes(inv.status)).length
   const paidCount = allInvoices.filter((inv) => inv.status === 'paid').length
   const unpaidCount = allInvoices.filter((inv) => inv.status === 'unpaid').length
   const partialCount = allInvoices.filter((inv) => inv.status === 'partially_paid').length
   const transferredCount = allInvoices.filter((inv) => inv.status === 'transferred').length
   const statusOptions: { value: InvoiceStatusFilter; label: string; count: number }[] = [
     { value: 'all', label: 'All', count: allInvoices.length },
+    { value: 'outstanding', label: 'Outstanding', count: outstandingCount },
     { value: 'unpaid', label: 'Unpaid', count: unpaidCount },
     { value: 'overdue', label: 'Overdue', count: overdueCount },
     { value: 'partially_paid', label: 'Partial', count: partialCount },
@@ -330,11 +367,11 @@ export default async function InvoicesPage({
             </div>
           </div>
         </div>
-        {(statusFilter === 'overdue' || statusFilter === 'unpaid') && invoices.length > 0 && (
+        {(['outstanding', 'overdue', 'unpaid'] as InvoiceStatusFilter[]).includes(statusFilter) && invoices.length > 0 && (
           <div className="mt-4 border-t border-slate-200 pt-4">
             <BulkInvoicePdfActions
               invoices={invoices}
-              statusLabel={statusFilter === 'overdue' ? 'Overdue' : 'Unpaid'}
+              statusLabel={statusFilter === 'overdue' ? 'Overdue' : statusFilter === 'outstanding' ? 'Outstanding' : 'Unpaid'}
             />
           </div>
         )}
